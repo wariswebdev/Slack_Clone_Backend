@@ -1,0 +1,182 @@
+# ─────────────────────────────────────────────────────────────
+#  Inceptra™ / Abdullah007 — handcrafted component
+#  Author: Abdullah (Abdullah007bajwa)
+#  SECURE VERSION - Uses environment variables for all secrets
+# ─────────────────────────────────────────────────────────────
+
+version: '3.8'
+
+services:
+  # PostgreSQL Database
+  postgres:
+    image: postgres:15-alpine
+    container_name: slack_postgres
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-slack_db}
+      POSTGRES_USER: ${POSTGRES_USER:-slack_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-slack_password}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./init.sql:/docker-entrypoint-initdb.d/init.sql
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-slack_user} -d ${POSTGRES_DB:-slack_db}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - slack_network
+
+  # Redis Cache
+  redis:
+    image: redis:7-alpine
+    container_name: slack_redis
+    command: redis-server --appendonly yes
+    volumes:
+      - redis_data:/data
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - slack_network
+
+  # FastAPI Backend
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: production
+    container_name: slack_backend
+    environment:
+      # Database
+      DATABASE_URL: postgresql://${POSTGRES_USER:-slack_user}:${POSTGRES_PASSWORD:-slack_password}@postgres:5432/${POSTGRES_DB:-slack_db}
+      TEST_DATABASE_URL: postgresql://${POSTGRES_USER:-slack_user}:${POSTGRES_PASSWORD:-slack_password}@postgres:5432/${POSTGRES_DB:-slack_test_db}
+      
+      # Redis
+      REDIS_URL: redis://redis:6379/0
+      
+      # JWT
+      SECRET_KEY: ${SECRET_KEY}
+      ALGORITHM: HS256
+      ACCESS_TOKEN_EXPIRE_MINUTES: 30
+      REFRESH_TOKEN_EXPIRE_DAYS: 7
+      
+      # Environment
+      ENVIRONMENT: development
+      DEBUG: "true"
+      LOG_LEVEL: INFO
+      
+      # CORS
+      ALLOWED_ORIGINS: http://localhost:3000,http://localhost:8080,http://localhost:5173
+      
+      # Rate Limiting
+      RATE_LIMIT_PER_MINUTE: 60
+      RATE_LIMIT_BURST: 100
+      
+      # Security
+      MAX_LOGIN_ATTEMPTS: 5
+      ACCOUNT_LOCKOUT_DURATION_MINUTES: 15
+      PASSWORD_MIN_LENGTH: 8
+      
+      # File Upload
+      MAX_FILE_SIZE_MB: 10
+      
+      # WebSocket
+      WEBSOCKET_HEARTBEAT_INTERVAL: 30
+      WEBSOCKET_TIMEOUT: 60
+      
+      # Monitoring
+      PROMETHEUS_ENABLED: "true"
+      
+      # 2FA (for testing)
+      TWO_FA_ENABLED: "false"
+      TWO_FA_ISSUER: "Slack Clone"
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./logs:/app/logs
+      - ./uploads:/app/uploads
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    networks:
+      - slack_network
+    restart: unless-stopped
+
+  # Database Migration Service
+  migration:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: production
+    container_name: slack_migration
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-slack_user}:${POSTGRES_PASSWORD:-slack_password}@postgres:5432/${POSTGRES_DB:-slack_db}
+      SECRET_KEY: ${SECRET_KEY}
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - slack_network
+    profiles:
+      - migration
+
+  # Database Seeding Service
+  seed:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: production
+    container_name: slack_seed
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-slack_user}:${POSTGRES_PASSWORD:-slack_password}@postgres:5432/${POSTGRES_DB:-slack_db}
+      SECRET_KEY: ${SECRET_KEY}
+    command: ["python", "scripts/seed_database.py"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - slack_network
+    profiles:
+      - seed
+
+  # Nginx Reverse Proxy (for production)
+  nginx:
+    image: nginx:alpine
+    container_name: slack_nginx
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx.prod.conf:/etc/nginx/nginx.conf:ro
+      - ./ssl:/etc/nginx/ssl:ro
+    depends_on:
+      - backend
+    networks:
+      - slack_network
+    profiles:
+      - production
+
+volumes:
+  postgres_data:
+    driver: local
+  redis_data:
+    driver: local
+
+networks:
+  slack_network:
+    driver: bridge

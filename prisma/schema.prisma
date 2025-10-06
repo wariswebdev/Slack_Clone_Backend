@@ -1,0 +1,327 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-py"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DATABASE_URL")
+}
+
+model User {
+  id        String   @id @default(cuid())
+  clerkId   String   @unique
+  email     String   @unique
+  username  String?  @unique
+  fullName  String?
+  avatarUrl String?
+  bio       String?
+  phone     String?
+  timezone  String   @default("UTC")
+  status    String   @default("online") // online, away, busy, offline
+  lastSeen  DateTime?
+  lastLogin DateTime?
+  isSystemBot Boolean @default(false) // New field for system bot identification
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  workspaces     UserWorkspace[]
+  createdTickets Ticket[]        @relation("TicketCreator")
+  ticketAssignments TicketAssignee[] @relation("TicketAssignee")
+  ticketComments TicketComment[]
+  ticketHistory  TicketHistory[]
+  messages       Message[]
+  ownedWorkspaces Workspace[]    @relation("WorkspaceOwner")
+  createdChannels Channel[]      @relation("ChannelCreator")
+  channelMembers  ChannelMember[] @relation("ChannelMembers")
+  messageReactions MessageReaction[]
+  mentions       Mention[]
+  notifications  Notification[]
+
+  @@map("users")
+}
+
+model Workspace {
+  id                String   @id @default(cuid())
+  name              String
+  description       String?
+  slug              String   @unique
+  isActive          Boolean  @default(true)
+  isDefault         Boolean  @default(false)
+  allowGuestAccess  Boolean  @default(false)
+  requireApproval   Boolean  @default(false)
+  ownerId           String
+  memberCount       Int      @default(0)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  // Relations
+  owner     User            @relation("WorkspaceOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  members   UserWorkspace[]
+  tickets   Ticket[]
+  messages  Message[]
+  channels  Channel[]
+
+  @@map("workspaces")
+}
+
+model UserWorkspace {
+  id          String   @id @default(cuid())
+  userId      String
+  workspaceId String
+  role        String   @default("MEMBER") // OWNER, ADMIN, MEMBER
+  joinedAt    DateTime @default(now())
+  isActive    Boolean  @default(true)
+
+  // Relations
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, workspaceId])
+  @@map("user_workspaces")
+}
+
+model Ticket {
+  id          String    @id @default(cuid())
+  title       String
+  description String
+  status      String    @default("pending") // pending, in_progress, submitted, approved, rejected, cancelled
+  priority    String    @default("medium") // low, medium, high, urgent
+  category    String?
+  tags        String?
+  dueDate     DateTime?
+  createdById String
+  workspaceId String
+  completedAt DateTime?
+  isOverdue   Boolean   @default(false)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  // Relations
+  createdBy   User            @relation("TicketCreator", fields: [createdById], references: [id])
+  assignees   TicketAssignee[] // Multiple assignees
+  workspace   Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  comments    TicketComment[]
+  attachments TicketAttachment[]
+  history     TicketHistory[]
+  linkedChannels TicketChannel[] // New relation for channel-ticket linking
+
+  @@map("tickets")
+}
+
+model TicketAssignee {
+  id        String   @id @default(cuid())
+  ticketId  String
+  userId    String
+  assignedAt DateTime @default(now())
+  
+  // Relations
+  ticket    Ticket   @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  user      User     @relation("TicketAssignee", fields: [userId], references: [id], onDelete: Cascade)
+  
+  @@unique([ticketId, userId])
+  @@map("ticket_assignees")
+}
+
+model TicketComment {
+  id        String   @id @default(cuid())
+  ticketId  String
+  userId    String
+  content   String
+  isInternal Boolean @default(false)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  ticket Ticket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  user   User   @relation(fields: [userId], references: [id])
+
+  @@map("ticket_comments")
+}
+
+model TicketAttachment {
+  id               String   @id @default(cuid())
+  ticketId         String
+  filename         String
+  originalFilename String
+  fileSize         Int
+  mimeType         String
+  fileUrl          String
+  createdAt        DateTime @default(now())
+
+  // Relations
+  ticket Ticket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+
+  @@map("ticket_attachments")
+}
+
+model TicketHistory {
+  id          String   @id @default(cuid())
+  ticketId    String
+  userId      String
+  action      String   // created, status_changed, assigned, priority_changed, etc.
+  field       String?  // status, priority, assigned_to, etc.
+  oldValue    String?
+  newValue    String?
+  description String?
+  createdAt   DateTime @default(now())
+
+  // Relations
+  ticket Ticket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  user   User   @relation(fields: [userId], references: [id])
+
+  @@map("ticket_history")
+}
+
+model Channel {
+  id                String   @id @default(cuid())
+  name              String
+  description       String?
+  channelType       String   @default("public") // public, private, dm
+  isPrivate         Boolean  @default(false) // New field for private channels
+  isArchived        Boolean  @default(false)
+  isDefault         Boolean  @default(false)
+  allowFileSharing  Boolean  @default(true)
+  allowThreads      Boolean  @default(true)
+  allowReactions    Boolean  @default(true)
+  workspaceId       String
+  createdBy         String
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  // Relations
+  workspace Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  creator   User            @relation("ChannelCreator", fields: [createdBy], references: [id])
+  messages  Message[]
+  members   ChannelMember[]
+  linkedTickets TicketChannel[] // New relation for channel-ticket linking
+
+  @@map("channels")
+}
+
+model ChannelMember {
+  id        String   @id @default(cuid())
+  channelId String
+  userId    String
+  isAdmin   Boolean  @default(false)
+  joinedAt  DateTime @default(now())
+
+  // Relations
+  channel Channel @relation(fields: [channelId], references: [id], onDelete: Cascade)
+  user    User    @relation("ChannelMembers", fields: [userId], references: [id])
+
+  @@unique([channelId, userId])
+  @@map("channel_members")
+}
+
+model Message {
+  id               String   @id @default(cuid())
+  content          String
+  messageType      String   @default("text") // text, file, system
+  parentMessageId  String?
+  userId           String
+  workspaceId      String
+  channelId        String?
+  isEdited         Boolean  @default(false)
+  isDeleted        Boolean  @default(false)
+  editCount        Int      @default(0)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+  editedAt         DateTime?
+
+  // Relations
+  user      User                @relation(fields: [userId], references: [id])
+  workspace Workspace           @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  channel   Channel?            @relation(fields: [channelId], references: [id], onDelete: Cascade)
+  attachments MessageAttachment[]
+  reactions MessageReaction[]
+  mentions  Mention[]
+
+  @@map("messages")
+}
+
+model MessageAttachment {
+  id               String   @id @default(cuid())
+  messageId        String
+  filename         String
+  originalFilename String
+  fileSize         Int
+  mimeType         String
+  fileUrl          String
+  width            Int?
+  height           Int?
+  duration         Int? // For video/audio files
+  createdAt        DateTime @default(now())
+
+  // Relations
+  message Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+
+  @@map("message_attachments")
+}
+
+model MessageReaction {
+  id        String   @id @default(cuid())
+  messageId String
+  userId    String
+  emoji     String
+  createdAt DateTime @default(now())
+
+  // Relations
+  message Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([messageId, userId, emoji])
+  @@map("message_reactions")
+}
+
+model Mention {
+  id        String   @id @default(cuid())
+  messageId String
+  userId    String
+  createdAt DateTime @default(now())
+
+  // Relations
+  message Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([messageId, userId])
+  @@map("mentions")
+}
+
+model Notification {
+  id          String    @id @default(cuid())
+  userId      String
+  type        String    // mention, ticket_comment, ticket_status_change, channel_member_added
+  title       String
+  message     String
+  isRead      Boolean   @default(false)
+  entityId    String?   // ticket_id, message_id, etc.
+  entityType  String?   // ticket, message, etc.
+  channelId   String?   // channel_id for navigation context
+  workspaceId String?   // workspace_id for navigation context
+  createdAt   DateTime  @default(now())
+  readAt      DateTime?
+
+  // Relations
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("notifications")
+}
+
+model TicketChannel {
+  id        String   @id @default(cuid())
+  ticketId  String
+  channelId String
+  createdAt DateTime @default(now())
+
+  // Relations
+  ticket  Ticket  @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  channel Channel @relation(fields: [channelId], references: [id], onDelete: Cascade)
+
+  @@unique([ticketId, channelId])
+  @@map("ticket_channels")
+}
